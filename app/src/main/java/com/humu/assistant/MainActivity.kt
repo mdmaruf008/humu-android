@@ -14,7 +14,6 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
-import android.os.Bundle as AndroidBundle
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
