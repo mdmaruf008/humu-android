@@ -5,15 +5,21 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Bundle
+import android.provider.AlarmClock
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -24,7 +30,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var pendingCall: String? = null
     private var pendingSmsNumber: String? = null
     private var pendingSmsText: String? = null
+    private var torchOn = false
     private lateinit var status: TextView
+    private lateinit var commandInput: EditText
     private lateinit var numberInput: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,42 +42,51 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun buildUi() {
-        val layout = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(28, 40, 28, 28)
+            setPadding(24, 28, 24, 24)
         }
         val heading = TextView(this).apply {
             text = "H U M U\nহুমু"
-            textSize = 32f
+            textSize = 30f
             gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 12)
         }
         status = TextView(this).apply {
-            text = "আমি প্রস্তুত। মাইক্রোফোন চাপুন এবং বাংলায় বলুন।"
-            textSize = 17f
+            text = "আমি প্রস্তুত। মাইক্রোফোন চাপুন অথবা নির্দেশ লিখুন।"
+            textSize = 16f
             gravity = Gravity.CENTER
-            setPadding(0, 30, 0, 24)
+            setPadding(8, 18, 8, 18)
+        }
+        commandInput = EditText(this).apply {
+            hint = "যেমন: ইউটিউব খোলো / ফ্ল্যাশলাইট জ্বালাও"
+            setSingleLine(false)
         }
         numberInput = EditText(this).apply {
-            hint = "কল/SMS-এর ফোন নম্বর"
+            hint = "কল বা SMS-এর নম্বর (প্রয়োজনে)"
             inputType = 3
         }
         val mic = Button(this).apply {
-            text = "🎙 কথা বলুন"
+            text = "🎙 বাংলায় কথা বলুন"
             setOnClickListener { listen() }
         }
-        val help = Button(this).apply {
-            text = "কমান্ডের উদাহরণ"
-            setOnClickListener {
-                speak("বলতে পারেন: সময় কত, আজ কত তারিখ, ইউটিউব খোলো, গুগল খোলো, অথবা এই নম্বরে কল করো।")
-            }
+        val run = Button(this).apply {
+            text = "নির্দেশ চালাও"
+            setOnClickListener { handleCommand(commandInput.text.toString().trim()) }
         }
-        layout.addView(heading)
-        layout.addView(status)
-        layout.addView(numberInput)
-        layout.addView(mic)
-        layout.addView(help)
-        setContentView(layout)
+        val help = Button(this).apply {
+            text = "কী কী বলতে পারি?"
+            setOnClickListener { showHelp() }
+        }
+        root.addView(heading)
+        root.addView(status)
+        root.addView(commandInput)
+        root.addView(run)
+        root.addView(mic)
+        root.addView(numberInput)
+        root.addView(help)
+        val scroll = ScrollView(this).apply { addView(root) }
+        setContentView(scroll)
     }
 
     override fun onInit(result: Int) {
@@ -87,6 +104,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun listen() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 200)
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             speak("এই ফোনে Speech Recognition পাওয়া যাচ্ছে না।")
             return
@@ -110,30 +131,52 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 100 && resultCode == RESULT_OK) {
             val heard = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
-            status.text = "আপনি বলেছেন: $heard"
-            handleCommand(heard.lowercase(Locale.ROOT))
+            commandInput.setText(heard)
+            handleCommand(heard)
         }
     }
 
-    private fun handleCommand(command: String) {
+    private fun normalize(value: String): String =
+        value.lowercase(Locale.ROOT).replace("৷", "").replace("।", "").trim()
+
+    private fun handleCommand(raw: String) {
+        val command = normalize(raw)
+        if (command.isBlank()) { speak("আপনার নির্দেশটি শুনতে বা বুঝতে পারিনি।"); return }
         when {
-            command.contains("সময়") || command.contains("time") -> {
+            hasAny(command, "সময়", "কয়টা বাজে", "time") -> {
                 val value = SimpleDateFormat("hh:mm a", Locale("bn", "BD")).format(Date())
                 speak("এখন সময় $value")
             }
-            command.contains("তারিখ") || command.contains("date") -> {
+            hasAny(command, "তারিখ", "date", "আজ কত") -> {
                 val value = SimpleDateFormat("dd MMMM yyyy", Locale("bn", "BD")).format(Date())
                 speak("আজকের তারিখ $value")
             }
-            command.contains("ইউটিউব") || command.contains("youtube") -> openWeb("https://www.youtube.com", "ইউটিউব খুলছি।")
-            command.contains("গুগল") || command.contains("google") -> openWeb("https://www.google.com", "গুগল খুলছি।")
-            command.contains("কল") || command.contains("call") -> {
-                val number = numberInput.text.toString().trim()
-                if (number.isBlank()) speak("আগে নম্বরের ঘরে ফোন নম্বর লিখুন।") else confirmCall(number)
+            hasAny(command, "ফ্ল্যাশলাইট বন্ধ", "টর্চ বন্ধ", "torch off", "flashlight off") -> setTorch(false)
+            hasAny(command, "ফ্ল্যাশলাইট", "টর্চ", "torch on", "flashlight on") -> setTorch(true)
+            hasAny(command, "ইউটিউব", "youtube") -> launchApp("com.google.android.youtube", "ইউটিউব")
+            hasAny(command, "হোয়াটসঅ্যাপ", "হোয়াটসঅ্যাপ", "whatsapp") -> launchApp("com.whatsapp", "হোয়াটসঅ্যাপ")
+            hasAny(command, "ফেসবুক", "facebook") -> launchApp("com.facebook.katana", "ফেসবুক")
+            hasAny(command, "মেসেঞ্জার", "messenger") -> launchApp("com.facebook.orca", "মেসেঞ্জার")
+            hasAny(command, "জিমেইল", "gmail") -> launchApp("com.google.android.gm", "জিমেইল")
+            hasAny(command, "ক্যামেরা", "camera") -> openIntent(Intent("android.media.action.IMAGE_CAPTURE"), "ক্যামেরা")
+            hasAny(command, "গুগল ম্যাপ", "ম্যাপ", "maps") -> openWeb("https://maps.google.com", "গুগল ম্যাপ খুলছি।")
+            hasAny(command, "গুগল খোলো", "সার্চ", "search") -> {
+                val query = raw.replace(Regex("(?i)google|গুগল|সার্চ|search|খোলো|করো"), "").trim()
+                val q = if (query.isBlank()) "https://www.google.com" else "https://www.google.com/search?q=" + Uri.encode(query)
+                openWeb(q, "গুগলে খুঁজছি।")
             }
-            command.contains("এসএমএস") || command.contains("মেসেজ") || command.contains("sms") -> {
+            hasAny(command, "ব্রাউজার", "ইন্টারনেট", "browser") -> openWeb("https://www.google.com", "ব্রাউজার খুলছি।")
+            hasAny(command, "ওয়াইফাই", "ওয়াইফাই", "wifi", "wi-fi") -> openSettings(Settings.Panel.ACTION_WIFI, "ওয়াই-ফাই সেটিংস খুলছি।")
+            hasAny(command, "ব্লুটুথ", "bluetooth") -> openSettings(Settings.Panel.ACTION_BLUETOOTH, "ব্লুটুথ সেটিংস খুলছি।")
+            hasAny(command, "সেটিংস", "settings") -> openSettings(Settings.ACTION_SETTINGS, "সেটিংস খুলছি।")
+            hasAny(command, "অ্যালার্ম", "alarm", "ঘুম থেকে") -> setAlarm()
+            hasAny(command, "কল", "ফোন করো", "call") -> {
                 val number = numberInput.text.toString().trim()
-                if (number.isBlank()) speak("আগে নম্বরের ঘরে ফোন নম্বর লিখুন।")
+                if (number.isBlank()) speak("নম্বরের ঘরে ফোন নম্বর লিখুন।") else confirmCall(number)
+            }
+            hasAny(command, "এসএমএস", "মেসেজ পাঠাও", "sms", "send message") -> {
+                val number = numberInput.text.toString().trim()
+                if (number.isBlank()) speak("SMS পাঠাতে নম্বরের ঘরে ফোন নম্বর লিখুন।")
                 else {
                     val messageBox = EditText(this).apply { hint = "যে মেসেজ পাঠাবেন লিখুন" }
                     AlertDialog.Builder(this).setTitle("SMS লিখুন").setView(messageBox)
@@ -141,16 +184,53 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         .setNegativeButton("বাতিল", null).show()
                 }
             }
-            command.contains("বন্ধ") || command.contains("stop") -> speak("ঠিক আছে।")
-            else -> speak("এই কমান্ডটি এখনো শেখানো হয়নি। অনলাইন AI সংযোগ পরবর্তী সংস্করণে যোগ হবে।")
+            hasAny(command, "ডায়ালার", "ডায়াল প্যাড", "dialer") -> openIntent(Intent(Intent.ACTION_DIAL), "ফোন ডায়ালার খুলছি।")
+            hasAny(command, "বন্ধ", "stop", "থামো") -> speak("ঠিক আছে।")
+            else -> speak("এই নির্দেশটি এখনো সমর্থিত নয়। চাইলে গুগলে খুঁজে দিতে পারি—কমান্ডে সার্চ বলুন।")
         }
     }
 
-    private fun openWeb(url: String, message: String) {
+    private fun hasAny(command: String, vararg terms: String) = terms.any { command.contains(it) }
+
+    private fun launchApp(packageName: String, label: String) {
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+        if (launch != null) openIntent(launch, "$label খুলছি।")
+        else speak("$label অ্যাপটি এই ফোনে ইনস্টল করা নেই।")
+    }
+
+    private fun openIntent(intent: Intent, message: String) {
+        try { startActivity(intent); speak(message) }
+        catch (_: Exception) { speak("এই কাজটি করা যায়নি বা প্রয়োজনীয় অ্যাপ পাওয়া যায়নি।") }
+    }
+
+    private fun openWeb(url: String, message: String) =
+        openIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)), message)
+
+    private fun openSettings(action: String, message: String) = openIntent(Intent(action), message)
+
+    private fun setAlarm() {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_MESSAGE, "HUMU Alarm")
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+        }
+        openIntent(intent, "অ্যালার্ম সেট করার স্ক্রিন খুলছি। সময়টি নিশ্চিত করুন।")
+    }
+
+    private fun setTorch(enabled: Boolean) {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 203)
+            return
+        }
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            speak(message)
-        } catch (_: Exception) { speak("লিংকটি খোলা যায়নি।") }
+            val manager = getSystemService(CAMERA_SERVICE) as CameraManager
+            val cameraId = manager.cameraIdList.firstOrNull {
+                manager.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            if (cameraId == null) { speak("এই ফোনে ফ্ল্যাশলাইট পাওয়া যায়নি।"); return }
+            manager.setTorchMode(cameraId, enabled)
+            torchOn = enabled
+            speak(if (enabled) "ফ্ল্যাশলাইট জ্বালিয়েছি।" else "ফ্ল্যাশলাইট বন্ধ করেছি।")
+        } catch (_: Exception) { speak("ফ্ল্যাশলাইট নিয়ন্ত্রণ করা যায়নি।") }
     }
 
     private fun confirmCall(number: String) {
@@ -165,16 +245,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun placeCall(number: String) {
-        try {
-            startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")))
-        } catch (_: SecurityException) { speak("কল করার অনুমতি পাওয়া যায়নি।") }
+        try { startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:$number"))) }
+        catch (_: Exception) { speak("কল করা যায়নি।") }
     }
 
     private fun confirmSms(number: String, message: String) {
         if (message.isBlank()) { speak("মেসেজ খালি রাখা যাবে না।"); return }
         pendingSmsNumber = number
         pendingSmsText = message
-        speak("মেসেজটি হলো: $message")
         AlertDialog.Builder(this).setTitle("SMS পাঠানোর অনুমতি")
             .setMessage("$number নম্বরে এই মেসেজ পাঠাব?\n\n$message")
             .setPositiveButton("হ্যাঁ, পাঠান") { _, _ ->
@@ -189,16 +267,29 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             @Suppress("DEPRECATION")
             val sms = android.telephony.SmsManager.getDefault()
             sms.sendTextMessage(pendingSmsNumber, null, pendingSmsText, null, null)
-            speak("SMS পাঠানোর অনুরোধ সম্পন্ন হয়েছে।")
+            speak("SMS পাঠানোর অনুরোধ পাঠানো হয়েছে।")
         } catch (_: Exception) { speak("SMS পাঠানো যায়নি।") }
+    }
+
+    private fun showHelp() {
+        val help = """সময় ও তারিখ: এখন কয়টা বাজে, আজ কত তারিখ
+অ্যাপ: ইউটিউব খোলো, ফেসবুক খোলো, হোয়াটসঅ্যাপ খোলো, জিমেইল খোলো
+ফোন: ক্যামেরা খোলো, গুগল ম্যাপ খোলো, সেটিংস খোলো
+কানেকশন: ওয়াইফাই সেটিংস, ব্লুটুথ সেটিংস
+টুল: ফ্ল্যাশলাইট জ্বালাও, ফ্ল্যাশলাইট বন্ধ করো, অ্যালার্ম সেট করো
+কল/SMS: নম্বর লিখে কল করো / মেসেজ পাঠাও"""
+        AlertDialog.Builder(this).setTitle("HUMU কমান্ড").setMessage(help)
+            .setPositiveButton("ঠিক আছে", null).show()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         when (requestCode) {
+            200 -> if (granted) listen() else speak("মাইক্রোফোনের অনুমতি ছাড়া ভয়েস কমান্ড নেওয়া যাবে না।")
             201 -> if (granted) pendingCall?.let { placeCall(it) } else speak("কলের অনুমতি দেওয়া হয়নি।")
             202 -> if (granted) sendSmsNow() else speak("SMS-এর অনুমতি দেওয়া হয়নি।")
+            203 -> if (granted) setTorch(true) else speak("ফ্ল্যাশলাইটের জন্য ক্যামেরা অনুমতি প্রয়োজন।")
         }
     }
 
