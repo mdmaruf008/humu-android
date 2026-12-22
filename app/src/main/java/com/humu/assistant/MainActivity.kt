@@ -12,7 +12,9 @@ import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import android.os.Bundle as AndroidBundle
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
@@ -27,6 +29,8 @@ import java.util.Locale
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var listening = false
     private var pendingCall: String? = null
     private var pendingSmsNumber: String? = null
     private var pendingSmsText: String? = null
@@ -109,30 +113,60 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            speak("এই ফোনে Speech Recognition পাওয়া যাচ্ছে না।")
+            speak("এই ফোনে কোনো Speech Recognition service পাওয়া যাচ্ছে না। Google app বা Speech Services by Google ইনস্টল/আপডেট করে আবার চেষ্টা করুন।")
             return
         }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "bn-BD")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "HUMU-কে নির্দেশ দিন")
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-        }
         try {
-            startActivityForResult(intent, 100)
+            speechRecognizer?.destroy()
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    status.text = "শুনছি... এখন বাংলায় নির্দেশ দিন।"
+                }
+                override fun onBeginningOfSpeech() { status.text = "আপনার কথা শুনছি..." }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { status.text = "কথা শনাক্ত করছি..." }
+                override fun onError(error: Int) {
+                    listening = false
+                    val message = when (error) {
+                        SpeechRecognizer.ERROR_AUDIO -> "মাইক্রোফোনে সমস্যা হয়েছে। অন্য অ্যাপ মাইক্রোফোন ব্যবহার করছে কি না দেখুন।"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "মাইক্রোফোনের অনুমতি পাওয়া যায়নি।"
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "ইন্টারনেট সংযোগে সমস্যা। ইন্টারনেট চালু করে আবার বলুন।"
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "কথা বুঝতে পারিনি। একটু কাছে থেকে স্পষ্ট করে আবার বলুন।"
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "এই ফোনের Speech Recognition-এ বাংলা ভাষা সমর্থিত/ডাউনলোড করা নেই। Google Speech Services-এ বাংলা ভাষা যোগ করুন।"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "ভয়েস সিস্টেম ব্যস্ত। কয়েক সেকেন্ড পরে আবার চেষ্টা করুন।"
+                        else -> "ভয়েস শনাক্ত করা যায়নি (Error $error)। Google Speech Services আপডেট করে আবার চেষ্টা করুন।"
+                    }
+                    speak(message)
+                }
+                override fun onResults(results: Bundle?) {
+                    listening = false
+                    val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (heard.isBlank()) {
+                        speak("কোনো কথা শনাক্ত হয়নি। আবার মাইক্রোফোন চাপুন।")
+                    } else {
+                        commandInput.setText(heard)
+                        handleCommand(heard)
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "bn-BD")
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            }
+            listening = true
+            speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
-            speak("ভয়েস ইনপুট চালু করা যায়নি।")
-        }
-    }
-
-    @Deprecated("Legacy activity result API for broad Android compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 100 && resultCode == RESULT_OK) {
-            val heard = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
-            commandInput.setText(heard)
-            handleCommand(heard)
+            listening = false
+            speak("ভয়েস ইনপুট চালু করা যায়নি। ফোনের Google Speech Services পরীক্ষা করুন।")
         }
     }
 
@@ -294,6 +328,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        speechRecognizer?.cancel()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
